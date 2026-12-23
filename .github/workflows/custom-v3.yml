@@ -1,0 +1,107 @@
+name: Custom V3 - DS5 Bridge 2.1.0
+on:
+  push:
+    paths:
+      - '.github/workflows/custom-v3.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  PICO_SDK_REF: 2.3.0
+  TINYUSB_REF: 2d56dc533e45e4e91b15e93fdab5e22e964f328d
+  PICO_SDK_PATH: ${{ github.workspace }}/pico-sdk
+  ARM_TOOLCHAIN_VERSION: 15.2.rel1
+  ARM_TOOLCHAIN_URL: https://gitlab.arm.com/api/v4/projects/tooling%2Fgnu-toolchains-for-arm/packages/generic/gnu-toolchain/15.2.rel1/arm-gnu-toolchain-15.2.rel1-x86_64-arm-none-eabi.tar.xz
+  ARM_TOOLCHAIN_PATH: ${{ github.workspace }}/arm-toolchain
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: standard
+            diagnostics: OFF
+          - variant: diagnostic
+            diagnostics: ON
+    name: Compile Pico 2 W V3 (${{ matrix.variant }})
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: SundayMoments/DS5_Bridge
+          ref: f16939e2c48b55ed120966c82b6a51617d3c3040
+          submodules: recursive
+      - name: Apply targeted Custom V3 patch
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("src/bt.cpp")
+          original = p.read_text()
+          s = original
+          changes = [
+              ("    hci_set_master_slave_policy(HCI_ROLE_MASTER);",
+               "    // V3: match the working Awalol incoming ACL accept role (remain peripheral).\n    // HCI Accept Connection Request Role=1 avoids requesting a role switch.\n    hci_set_master_slave_policy(1);"),
+              ("static uint8_t saved_lightbar_red = 0xff;\nstatic uint8_t saved_lightbar_green = 0xd7;\nstatic uint8_t saved_lightbar_blue = 0x00;",
+               "static uint8_t saved_lightbar_red = 0x00;\nstatic uint8_t saved_lightbar_green = 0x00;\nstatic uint8_t saved_lightbar_blue = 0xff;"),
+          ]
+          for old, new in changes:
+              assert s.count(old) == 1, "Unexpected source revision"
+              s = s.replace(old, new, 1)
+          p.write_text(s)
+          PY
+          git diff --check
+          git diff -- src/bt.cpp
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake python3 build-essential ninja-build
+      - uses: actions/cache@v5
+        id: cache-arm
+        with:
+          path: ${{ env.ARM_TOOLCHAIN_PATH }}
+          key: ${{ runner.os }}-${{ runner.arch }}-arm-toolchain-${{ env.ARM_TOOLCHAIN_VERSION }}
+      - name: Download ARM compiler
+        if: steps.cache-arm.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "$ARM_TOOLCHAIN_PATH"
+          curl -fsSL "$ARM_TOOLCHAIN_URL" | sudo tar -xJ -C "$ARM_TOOLCHAIN_PATH" --strip-components=1
+          sudo chmod -R a+rX "$ARM_TOOLCHAIN_PATH"
+      - name: Add compiler to PATH
+        run: echo "$ARM_TOOLCHAIN_PATH/bin" >> "$GITHUB_PATH"
+      - name: Verify compiler
+        run: arm-none-eabi-gcc --version
+      - uses: actions/cache@v5
+        id: cache-sdk
+        with:
+          path: ${{ env.PICO_SDK_PATH }}
+          key: ${{ runner.os }}-${{ runner.arch }}-pico-sdk-${{ env.PICO_SDK_REF }}-tinyusb-${{ env.TINYUSB_REF }}
+      - name: Download Pico SDK
+        if: steps.cache-sdk.outputs.cache-hit != 'true'
+        run: |
+          git clone --depth 1 --branch "$PICO_SDK_REF" https://github.com/raspberrypi/pico-sdk.git "$PICO_SDK_PATH"
+          git -C "$PICO_SDK_PATH" submodule update --init --recursive
+      - name: Pin TinyUSB
+        run: |
+          if ! git -C "$PICO_SDK_PATH/lib/tinyusb" rev-parse -q --verify "${TINYUSB_REF}^{commit}" >/dev/null; then
+            git -C "$PICO_SDK_PATH/lib/tinyusb" fetch --depth 1 origin "$TINYUSB_REF"
+          fi
+          git -C "$PICO_SDK_PATH/lib/tinyusb" checkout --detach "$TINYUSB_REF"
+          test "$(git -C "$PICO_SDK_PATH/lib/tinyusb" rev-parse HEAD)" = "$TINYUSB_REF"
+      - name: Compile companion-enabled firmware
+        run: |
+          cmake -S . -B build/custom-v3 -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DPICO_SDK_PATH="$PICO_SDK_PATH" \
+            -DENABLE_COMPANION=ON \
+            -DDS5_DIAGNOSTICS_PRESET=custom \
+            -DENABLE_DEBUG_LOGS=${{ matrix.diagnostics }}
+          cmake --build build/custom-v3 --target ds5-bridge
+          mkdir -p artifacts
+          cp build/custom-v3/ds5-bridge.uf2 artifacts/DS5-Bridge-Custom-V3-${{ matrix.variant }}.uf2
+          sha256sum artifacts/*.uf2
+      - uses: actions/upload-artifact@v7
+        with:
+          name: DS5-Bridge-Custom-V3-${{ matrix.variant }}.uf2
+          path: artifacts/DS5-Bridge-Custom-V3-${{ matrix.variant }}.uf2
+          archive: false
+          if-no-files-found: error
