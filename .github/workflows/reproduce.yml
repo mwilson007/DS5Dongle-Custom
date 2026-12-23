@@ -1,0 +1,15 @@
+name: Reproduce DS5Dongle Pico 2 W build
+on:
+  push:
+    paths:
+      - '.github/workflows/reproduce.yml'
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  reproduce:
+    uses: awalol/DS5Dongle/.github/workflows/build-firmware.yml@9ddb18100fb2f468198c7c364d7f2c0a0c5a6351
+    with:
+      repo: awalol/DS5Dongle
+      ref: 9ddb18100fb2f468198c7c364d7f2c0a0c5a6351
+      version: 9ddb18100fb2f468198c7c364d7f2c0a0c5a6351
